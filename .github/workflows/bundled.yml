@@ -29,9 +29,23 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install maintainer dependencies (macOS)
-        if: runner.os == 'macOS'
+      - name: Install maintainer dependencies (Apple Silicon)
+        if: matrix.os == 'macos-15'
         run: brew install octave
+      - name: Install maintainer dependencies (Intel Mac)
+        if: matrix.os == 'macos-15-intel'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_FROM_API: '1'
+        run: |
+          # Use the Homebrew revision that produced the qualified Intel bundle.
+          # Current core revisions lack Intel bottles for several dependencies.
+          core="$(brew --repository homebrew/core)"
+          git init "$core"
+          git -C "$core" config remote.origin.url https://github.com/Homebrew/homebrew-core.git
+          git -C "$core" fetch --depth=1 origin a18de1aa60a07cc0b90be90c00ffffa6a7a787bb
+          git -C "$core" checkout --detach FETCH_HEAD
+          brew install octave
       - name: Install maintainer dependencies and enable source repositories (Linux)
         if: runner.os == 'Linux'
         run: |

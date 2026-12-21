@@ -29,6 +29,11 @@ UPSTREAM_ARCHIVES = {
         "sha256": "26661a569a7def45a2e97fbbd09e0dc5bbb2f8ab1b41250c19e795559eec6fb2",
         "upstream_commit": "0c4c01463d2c64a112a61271d317b74efb660608",
     },
+    "d3bea4ceafd7b1641ca74c50b74060aeacd7a3cb9ff4159a92aad9c262c57666": {
+        "url": "https://github.com/mpimd-csc/qrupdate-ng/releases/download/v1.2.0/qrupdate-ng-1.2.0.tar.gz",
+        "sha256": "dd9347be7bff9f3de59dd226884c9ec0f2b6750137b5196bb8eacd2f35be4772",
+        "upstream_commit": "328f929492008e742619a4b1fc1643253aa1712c",
+    },
     "3877a52ff7bedd1edd746fed82f8347a8d1c4f48e59ebfbde7841eea79db87ee": {
         "url": "https://github.com/mpimd-csc/qrupdate-ng/releases/download/v1.3.1/qrupdate-ng-1.3.1.tar.gz",
         "sha256": "7c6b3c6d96eb7941379899d8a5940cf9aeee2ee66729179aeac024ff8e309c6a",

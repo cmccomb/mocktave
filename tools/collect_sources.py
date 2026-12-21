@@ -20,21 +20,49 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+# Both archives are from the upstream maintainers and match the original release tags.
+# The archive format and compression can differ across hosting providers.
+UPSTREAM_ARCHIVES = {
+    # GitLab rate-limits downloads for these source archives.
+    "7cf0034eca8f53449252f2fab863d855aedc0520ceb8d3f3fcd3bd601ce4c85e": {
+        "url": "https://github.com/MathisRosenhauer/libaec/archive/refs/tags/v1.1.7.tar.gz",
+        "sha256": "26661a569a7def45a2e97fbbd09e0dc5bbb2f8ab1b41250c19e795559eec6fb2",
+        "upstream_commit": "0c4c01463d2c64a112a61271d317b74efb660608",
+    },
+    "d3bea4ceafd7b1641ca74c50b74060aeacd7a3cb9ff4159a92aad9c262c57666": {
+        "url": "https://github.com/mpimd-csc/qrupdate-ng/releases/download/v1.2.0/qrupdate-ng-1.2.0.tar.gz",
+        "sha256": "dd9347be7bff9f3de59dd226884c9ec0f2b6750137b5196bb8eacd2f35be4772",
+        "upstream_commit": "328f929492008e742619a4b1fc1643253aa1712c",
+    },
+    "3877a52ff7bedd1edd746fed82f8347a8d1c4f48e59ebfbde7841eea79db87ee": {
+        "url": "https://github.com/mpimd-csc/qrupdate-ng/releases/download/v1.3.1/qrupdate-ng-1.3.1.tar.gz",
+        "sha256": "7c6b3c6d96eb7941379899d8a5940cf9aeee2ee66729179aeac024ff8e309c6a",
+        "upstream_commit": "e6e3b00b6a1cb525b588dae9df572d3de807f5c2",
+    },
+}
+
+
 def download(entry, directory):
-    # Both upstream repositories resolve v1.1.7 to this same commit. The GitLab
-    # archive endpoint rate-limits downloads; pin the maintainer's GitHub mirror.
-    if entry["sha256"] == "7cf0034eca8f53449252f2fab863d855aedc0520ceb8d3f3fcd3bd601ce4c85e":
-        entry = dict(entry, original_url=entry["url"], original_sha256=entry["sha256"],
-                     url="https://github.com/MathisRosenhauer/libaec/archive/refs/tags/v1.1.7.tar.gz",
-                     sha256="26661a569a7def45a2e97fbbd09e0dc5bbb2f8ab1b41250c19e795559eec6fb2",
-                     upstream_commit="0c4c01463d2c64a112a61271d317b74efb660608")
+    upstream = UPSTREAM_ARCHIVES.get(entry["sha256"])
+    if upstream is not None:
+        entry = dict(entry, original_url=entry["url"], original_sha256=entry["sha256"], **upstream)
     name = Path(urlparse(entry["url"]).path).name
     path = directory / (entry["sha256"][:16] + "-" + name)
     if not path.exists() or sha256(path) != entry["sha256"]:
         temporary = path.with_name(path.name + ".partial")
         url = entry["url"].replace("https://ftpmirror.gnu.org/gnu/", "https://ftp.gnu.org/gnu/")
-        subprocess.run(["curl", "--fail", "--location", "--retry", "3", "--connect-timeout", "30",
-                        "--max-time", "600", "--silent", "--show-error", url, "--output", str(temporary)], check=True)
+        curl = ["curl", "--fail", "--location", "--retry", "3", "--connect-timeout", "30",
+                "--max-time", "600", "--silent", "--show-error", "--output", str(temporary)]
+        try:
+            subprocess.run([*curl, url], check=True)
+        except subprocess.CalledProcessError:
+            digest = entry["sha256"]
+            if digest != "bb9021c8e100a376f5070ecca727f83a29b5f652dfe381793b88daa79a3b98a2":
+                raise
+            # Spack mirrors the exact PMIx release archive when the upstream asset is unavailable.
+            mirror = f"https://mirror.spack.io/_source-cache/archive/{digest[:2]}/{digest}.tar.bz2"
+            subprocess.run([*curl, mirror], check=True)
+            entry = dict(entry, downloaded_from=mirror)
         if sha256(temporary) != entry["sha256"]:
             raise RuntimeError(f"Source checksum mismatch: {entry['url']}")
         temporary.replace(path)

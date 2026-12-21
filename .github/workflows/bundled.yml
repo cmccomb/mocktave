@@ -32,9 +32,23 @@ jobs:
       - name: Install maintainer dependencies (macOS)
         if: runner.os == 'macOS'
         run: brew install octave
-      - name: Install maintainer dependencies (Linux)
+      - name: Install maintainer dependencies and enable source repositories (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends octave patchelf binutils
+        run: |
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          paths = [Path('/etc/apt/sources.list'), *Path('/etc/apt/sources.list.d').glob('*.list')]
+          for path in paths:
+              if path.exists():
+                  text = path.read_text()
+                  source_lines = [line.replace('deb ', 'deb-src ', 1) for line in text.splitlines() if line.startswith('deb ')]
+                  path.write_text(text + '\n' + '\n'.join(source_lines) + '\n')
+          for path in Path('/etc/apt/sources.list.d').glob('*.sources'):
+              path.write_text(path.read_text().replace('Types: deb\n', 'Types: deb deb-src\n'))
+          PY
+          sudo apt-get update
+          # The image can contain a superseded libcurl4 absent from the source index.
+          sudo apt-get install -y --no-install-recommends octave patchelf binutils libcurl4
       - name: Verify and extract upstream distribution (Windows)
         if: runner.os == 'Windows'
         shell: bash
@@ -84,21 +98,6 @@ jobs:
         run: python tools/verify_standalone.py target/debug/examples/bundled.exe
       - name: Verify downstream installation with the bundled feature
         run: python tools/verify_feature_install.py --offline
-      - name: Enable corresponding-source repositories (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo python3 - <<'PY'
-          from pathlib import Path
-          paths = [Path('/etc/apt/sources.list'), *Path('/etc/apt/sources.list.d').glob('*.list')]
-          for path in paths:
-              if path.exists():
-                  text = path.read_text()
-                  source_lines = [line.replace('deb ', 'deb-src ', 1) for line in text.splitlines() if line.startswith('deb ')]
-                  path.write_text(text + '\n' + '\n'.join(source_lines) + '\n')
-          for path in Path('/etc/apt/sources.list.d').glob('*.sources'):
-              path.write_text(path.read_text().replace('Types: deb\n', 'Types: deb deb-src\n'))
-          PY
-          sudo apt-get update
       - name: Collect corresponding sources and build recipes (Unix)
         if: runner.os != 'Windows'
         env:

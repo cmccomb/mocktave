@@ -47,8 +47,10 @@ jobs:
               path.write_text(path.read_text().replace('Types: deb\n', 'Types: deb deb-src\n'))
           PY
           sudo apt-get update
-          # The image can contain a superseded libcurl4 absent from the source index.
-          sudo apt-get install -y --no-install-recommends octave patchelf binutils libcurl4
+          # Refresh preinstalled libraries against the same indexes used for their exact sources.
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l \
+            apt-get -o APT::Get::Always-Include-Phased-Updates=true upgrade -y --with-new-pkgs
+          sudo apt-get install -y --no-install-recommends octave patchelf binutils
       - name: Verify and extract upstream distribution (Windows)
         if: runner.os == 'Windows'
         shell: bash

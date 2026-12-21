@@ -33,8 +33,18 @@ def download(entry, directory):
     if not path.exists() or sha256(path) != entry["sha256"]:
         temporary = path.with_name(path.name + ".partial")
         url = entry["url"].replace("https://ftpmirror.gnu.org/gnu/", "https://ftp.gnu.org/gnu/")
-        subprocess.run(["curl", "--fail", "--location", "--retry", "3", "--connect-timeout", "30",
-                        "--max-time", "600", "--silent", "--show-error", url, "--output", str(temporary)], check=True)
+        curl = ["curl", "--fail", "--location", "--retry", "3", "--connect-timeout", "30",
+                "--max-time", "600", "--silent", "--show-error", "--output", str(temporary)]
+        try:
+            subprocess.run([*curl, url], check=True)
+        except subprocess.CalledProcessError:
+            digest = entry["sha256"]
+            if digest != "bb9021c8e100a376f5070ecca727f83a29b5f652dfe381793b88daa79a3b98a2":
+                raise
+            # Spack mirrors the exact PMIx release archive when the upstream asset is unavailable.
+            mirror = f"https://mirror.spack.io/_source-cache/archive/{digest[:2]}/{digest}.tar.bz2"
+            subprocess.run([*curl, mirror], check=True)
+            entry = dict(entry, downloaded_from=mirror)
         if sha256(temporary) != entry["sha256"]:
             raise RuntimeError(f"Source checksum mismatch: {entry['url']}")
         temporary.replace(path)

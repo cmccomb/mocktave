@@ -56,8 +56,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p work
-          curl --fail --location --retry 3 https://ftpmirror.gnu.org/octave/windows/octave-11.3.0-w64.zip -o work/octave.zip
-          curl --fail --location --retry 3 https://ftpmirror.gnu.org/octave/windows/octave-11.3.0-w64.zip.sig -o work/octave.zip.sig
+          curl --fail --location --retry 3 https://ftp.gnu.org/gnu/octave/windows/octave-11.3.0-w64.zip -o work/octave.zip
+          curl --fail --location --retry 3 https://ftp.gnu.org/gnu/octave/windows/octave-11.3.0-w64.zip.sig -o work/octave.zip.sig
           gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys B05F05B75D36644B
           gpg --batch --verify work/octave.zip.sig work/octave.zip
           python -m zipfile -e work/octave.zip work/windows

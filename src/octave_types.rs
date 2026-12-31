@@ -50,7 +50,17 @@ impl Display for OctaveType {
                     format!("{im}{re:+}i")
                 }
                 OctaveType::Matrix(vec) => {
-                    format!("{vec:?}")
+                    let rows = vec
+                        .iter()
+                        .map(|row| {
+                            row.iter()
+                                .map(|value| value.to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    format!("[{rows}]")
                 }
                 OctaveType::String(string) => {
                     format!("{string}")
@@ -689,5 +699,17 @@ impl From<OctaveType> for String {
 impl From<OctaveType> for Vec<Vec<OctaveType>> {
     fn from(value: OctaveType) -> Self {
         value.try_into_vec_octave_type().unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OctaveType;
+
+    #[test]
+    fn formats_matrices_as_octave_literals() {
+        let matrix = OctaveType::Matrix(vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0]]);
+        assert_eq!(matrix.to_string(), "[1, 2, 3; 4, 5, 6]");
+        assert_eq!(OctaveType::Matrix(vec![]).to_string(), "[]");
     }
 }

@@ -131,15 +131,16 @@ impl OctaveType {
             Err(OctaveTryIntoError("This is not an instance of `OctaveType::CellArray` and therefore cannot be converted into Vec<Vec<OctaveType>>.".to_string()))
         }
     }
-    /// Unwrap an `OctaveType::ComplexScalar` into an `(f64, f64))`
+    /// Unwrap an `OctaveType::ComplexScalar` into an `(f64, f64)` in real-then-imaginary order.
     /// ```
-    /// let x: (f64, f64) = mocktave::OctaveType::ComplexScalar(1.0, 1.0).try_into_tuple_f64().unwrap();
+    /// let value: (f64, f64) = mocktave::OctaveType::ComplexScalar(2.0, 3.0).try_into_tuple_f64().unwrap();
+    /// assert_eq!(value, (2.0, 3.0));
     /// ```
     pub fn try_into_tuple_f64(self) -> Result<(f64, f64), OctaveTryIntoError> {
-        if let OctaveType::ComplexScalar(im, re) = self {
-            return Ok((im, re));
+        if let OctaveType::ComplexScalar(real, imaginary) = self {
+            return Ok((real, imaginary));
         } else {
-            Err(OctaveTryIntoError("This is not an instance of `OctaveType::CellArray` and therefore cannot be converted into Vec<Vec<OctaveType>>.".to_string()))
+            Err(OctaveTryIntoError("This is not an instance of `OctaveType::ComplexScalar` and therefore cannot be converted into (f64, f64).".to_string()))
         }
     }
     /// Unwrap an `OctaveType::Empty` into an `()`

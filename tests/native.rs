@@ -182,3 +182,12 @@ fn preserves_multiline_string() {
     assert_eq!(result.get_string("s").as_deref(), Some("first\nsecond"));
     assert_eq!(result.get_scalar("y"), Some(42.0));
 }
+
+#[test]
+fn preserves_embedded_crlf_and_utf8() {
+    let result = NativeInterpreter::default()
+        .try_eval(r"s = sprintf('café\r\nsecond'); y = 42;")
+        .unwrap();
+    assert_eq!(result.get_string("s").as_deref(), Some("café\r\nsecond"));
+    assert_eq!(result.get_scalar("y"), Some(42.0));
+}

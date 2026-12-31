@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt::{Debug, Display, Formatter};
 use std::ops::{Index, IndexMut};
 use std::{collections::HashMap, str::FromStr};
@@ -106,10 +107,16 @@ impl Debug for InterpreterResults {
 
 impl From<String> for InterpreterResults {
     fn from(output: String) -> Self {
-        // Instantiate results and save raw output
+        // Read string payloads before normalizing line endings for the other matchers.
+        let strings = parse_strings(&output);
         let mut results = InterpreterResults {
-            raw: output.clone(),
+            raw: output,
             ..Default::default()
+        };
+        let output = if results.raw.contains("\r\n") {
+            Cow::Owned(results.raw.replace("\r\n", "\n"))
+        } else {
+            Cow::Borrowed(results.raw.as_str())
         };
 
         // Make a scalar match and parse the output
@@ -143,7 +150,7 @@ impl From<String> for InterpreterResults {
         }
 
         // Make a string capture and parse the output
-        for (name, value) in parse_strings(&output) {
+        for (name, value) in strings {
             results.variables.insert(name, OctaveType::String(value));
         }
 
@@ -268,65 +275,48 @@ fn parse_octave_float(text: &str) -> Result<f64, std::num::ParseFloatError> {
 }
 
 fn parse_strings(output: &str) -> Vec<(String, String)> {
-    let header =
-        regex::Regex::new(r"(?m)^# name: (\w+)\n# type: (?:sq_string|string)\n# elements: (\d+)\n")
-            .expect("String header regex should compile.");
-    let length_header =
-        regex::Regex::new(r"^# length: (\d+)\n").expect("String length regex should compile.");
+    let header = regex::Regex::new(
+        r"(?m)^# name: (\w+)\r?\n# type: (?:sq_string|string)\r?\n# elements: ([0-9]+)\r?\n",
+    )
+    .expect("String header regex should compile.");
+    let length_header = regex::Regex::new(r"^# length: ([0-9]+)\r?\n")
+        .expect("String length regex should compile.");
 
     let mut parsed = Vec::new();
     let mut search_from = 0;
 
-    while let Some(capture) = header.captures(&output[search_from..]) {
-        let match_end = search_from + capture.get(0).expect("No string header found.").end();
-        let name = capture[1].to_string();
-        let elements: usize = capture[2]
-            .parse()
-            .expect("Could not parse string element count.");
-        let mut pos = match_end;
-        let mut rows = Vec::with_capacity(elements);
-        let mut complete = true;
-
-        for _ in 0..elements {
-            let rest = &output[pos..];
-            let Some(length_match) = length_header.captures(rest) else {
-                complete = false;
-                break;
-            };
-
-            let length: usize = length_match[1]
-                .parse()
-                .expect("Could not parse string length.");
-            let data_start = pos + length_match.get(0).expect("No length header found.").end();
-            let data_end = data_start.saturating_add(length);
-
-            if data_end > output.len() {
-                complete = false;
-                break;
+    while let Some(capture) = header.captures_at(output, search_from) {
+        search_from = capture.get(0).expect("No string header found.").end();
+        if let Ok(elements) = capture[2].parse() {
+            if let Some((value, remaining)) =
+                parse_string_rows(&output[search_from..], elements, &length_header)
+            {
+                parsed.push((capture[1].to_owned(), value));
+                search_from = output.len() - remaining.len();
             }
-
-            rows.push(
-                String::from_utf8_lossy(&output.as_bytes()[data_start..data_end]).into_owned(),
-            );
-            pos = data_end;
-
-            if output.as_bytes().get(pos) == Some(&b'\n') {
-                pos += 1;
-            } else {
-                complete = false;
-                break;
-            }
-        }
-
-        if complete {
-            parsed.push((name, rows.join("\n")));
-            search_from = pos;
-        } else {
-            search_from = match_end;
         }
     }
 
     parsed
+}
+
+fn parse_string_rows<'a>(
+    mut input: &'a str,
+    elements: usize,
+    length_header: &regex::Regex,
+) -> Option<(String, &'a str)> {
+    let mut rows = Vec::new();
+    for _ in 0..elements {
+        let header = length_header.captures(input)?;
+        let length: usize = header[1].parse().ok()?;
+        let data = &input[header.get(0)?.end()..];
+        let (row, tail) = data.split_at_checked(length)?;
+        input = tail
+            .strip_prefix("\r\n")
+            .or_else(|| tail.strip_prefix('\n'))?;
+        rows.push(row);
+    }
+    Some((rows.join("\n"), input))
 }
 
 fn parse_string_capture(capture: Captures) -> (String, String) {
@@ -457,6 +447,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preserves_line_breaks_in_workspace_strings() {
+        let workspace = concat!(
+            "# name: s\n# type: sq_string\n# elements: 1\n# length: 12\n",
+            "first\nsecond\n\n\n",
+            "# name: t\n# type: string\n# elements: 1\n# length: 2\nok\n\n\n",
+            "# name: y\n# type: scalar\n42\n\n\n",
+        );
+        let result = InterpreterResults::from(workspace.to_owned());
+        assert_eq!(result.get_string("s").as_deref(), Some("first\nsecond"));
+        assert_eq!(result.get_string("t").as_deref(), Some("ok"));
+        assert_eq!(result.get_scalar("y"), Some(42.0));
+    }
+
+    #[test]
+    fn parses_string_byte_lengths_in_crlf_workspaces() {
+        let workspace = concat!(
+            "# name: s\r\n# type: sq_string\r\n# elements: 2\r\n",
+            "# length: 13\r\ncafé\r\nsecond\r\n# length: 2\r\nok\r\n\r\n",
+            "# name: y\r\n# type: scalar\r\n42\r\n\r\n",
+        );
+        let result = InterpreterResults::from(workspace.to_owned());
+        assert_eq!(
+            result.get_string("s").as_deref(),
+            Some("café\r\nsecond\nok")
+        );
+        assert_eq!(result.get_scalar("y"), Some(42.0));
+        assert_eq!(result.raw, workspace);
+    }
+
+    #[test]
     fn preserves_positions_in_cell_arrays() {
         use OctaveType::Scalar;
 
@@ -527,20 +547,6 @@ mod tests {
         assert!(imaginary.is_nan());
         let cells = result.get_cell_array("cells").unwrap();
         assert!(matches!(cells[0][0], OctaveType::Scalar(value) if value.is_nan()));
-    }
-
-    #[test]
-    fn preserves_line_breaks_in_workspace_strings() {
-        let workspace = concat!(
-            "# name: s\n# type: sq_string\n# elements: 1\n# length: 12\n",
-            "first\nsecond\n\n\n",
-            "# name: t\n# type: string\n# elements: 1\n# length: 2\nok\n\n\n",
-            "# name: y\n# type: scalar\n42\n\n\n",
-        );
-        let result = InterpreterResults::from(workspace.to_owned());
-        assert_eq!(result.get_string("s").as_deref(), Some("first\nsecond"));
-        assert_eq!(result.get_string("t").as_deref(), Some("ok"));
-        assert_eq!(result.get_scalar("y"), Some(42.0));
     }
 
     #[test]

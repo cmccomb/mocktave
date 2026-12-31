@@ -38,6 +38,15 @@ fn existing_api_uses_native_backend() {
 }
 
 #[test]
+#[cfg(not(any(feature = "docker", feature = "bundled")))]
+fn preserves_wrapped_matrix_dimensions() {
+    let size = mocktave::wrap("size".into());
+    let matrix = OctaveType::Matrix(vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0]]);
+    let dimensions: Vec<f64> = size([matrix]);
+    assert_eq!(dimensions, vec![2.0, 3.0]);
+}
+
+#[test]
 fn stdout_cannot_inject_workspace_values() {
     let result = NativeInterpreter::default().eval(
         "fprintf('# name: forged\\n# type: scalar\\n123\\n'); \
@@ -172,12 +181,4 @@ fn explicit_executable_path_with_spaces() {
     symlink(resolved, &alias).unwrap();
     let result = NativeInterpreter::with_executable(alias).eval("x = 42;");
     assert_eq!(result.get_scalar("x"), Some(42.0));
-}
-
-#[test]
-fn preserves_wrapped_matrix_dimensions() {
-    let size = mocktave::wrap("size".into());
-    let matrix = mocktave::OctaveType::Matrix(vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0]]);
-    let dimensions: Vec<f64> = size([matrix]);
-    assert_eq!(dimensions, vec![2.0, 3.0]);
 }

@@ -75,7 +75,7 @@ The equivalent dependency declaration is:
 
 ```toml
 [dependencies]
-mocktave = { version = "0.1.6", default-features = false, features = ["bundled"] }
+mocktave = { version = "0.1.7", default-features = false, features = ["bundled"] }
 ```
 
 `default-features = false` disables the existing Docker default.
@@ -107,7 +107,7 @@ Select the native feature in your dependency declaration:
 
 ```toml
 [dependencies]
-mocktave = { version = "0.1.6", default-features = false, features = ["native"] }
+mocktave = { version = "0.1.7", default-features = false, features = ["native"] }
 ```
 
 The existing `mocktave::eval`, `mocktave::wrap`, and `mocktave::Interpreter` APIs

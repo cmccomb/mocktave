@@ -585,11 +585,19 @@ impl<T: Into<OctaveType> + Primitive> From<Vec<Vec<T>>> for OctaveType {
 /// ```
 /// use mocktave::OctaveType;
 /// let x: Vec<usize> = OctaveType::Matrix(vec![vec![0.0; 5]; 1]).into();
-/// assert_eq!(x, vec![0_usize; 5])
+/// assert_eq!(x, vec![0_usize; 5]);
+///
+/// let empty: Vec<f64> = OctaveType::Matrix(vec![]).into();
+/// assert!(empty.is_empty());
+/// let zero_columns: Vec<f64> = OctaveType::Matrix(vec![vec![]; 3]).into();
+/// assert!(zero_columns.is_empty());
 /// ```
 impl<T: Primitive + From<OctaveType>> From<OctaveType> for Vec<T> {
     fn from(value: OctaveType) -> Self {
         let new: Vec<Vec<f64>> = value.try_into_vec_f64().unwrap();
+        if new.iter().all(Vec::is_empty) {
+            return Vec::new();
+        }
 
         let w = new.len();
         let h = new[0].len();

@@ -26,6 +26,7 @@ impl InterpreterResults {
         self.variables.get(name).cloned()
     }
     /// Get a variable by name and convert it to an `f64`, if the variable exists and is convertible.
+    /// Octave's missing value `NA` is returned as `NaN`.
     pub fn get_scalar(&self, name: &str) -> Option<f64> {
         self.variables
             .get(name)
@@ -147,12 +148,18 @@ impl From<String> for InterpreterResults {
                 + text("# name: ")
                 + named_capture(one_or_more(word()), "name")
                 + or(&[text("\n# type: sq_string"), text("\n# type: string")])
-                + text("\n# elements: ")
-                + named_capture(one_or_more(digit()), "elements")
-                + text("\n# length: ")
-                + named_capture(one_or_more(digit()), "length")
-                + text("\n")
-                + named_capture(exactly(1, beginning() + one_or_more(any()) + end()), "data"),
+                + or(&[
+                    text("\n# elements: 0\n"),
+                    text("\n# elements: ")
+                        + one_or_more(digit())
+                        + text("\n# length: ")
+                        + one_or_more(digit())
+                        + text("\n")
+                        + named_capture(
+                            exactly(1, beginning() + one_or_more(any()) + end()),
+                            "data",
+                        ),
+                ]),
         );
 
         for capture in string_match.to_regex().captures_iter(&output) {
@@ -242,12 +249,11 @@ fn parse_scalar_capture(capture: Captures) -> (String, f64) {
             .expect("Name not found")
             .as_str()
             .to_string(),
-        f64::from_str(
-            &capture
+        parse_octave_float(
+            capture
                 .name("data")
                 .expect("No value for scalar data.")
-                .as_str()
-                .replace('\n', ""),
+                .as_str(),
         )
         .expect("Could not parse f64 from string."),
     )
@@ -269,9 +275,16 @@ fn parse_complex_scalar_capture(capture: Captures) -> (String, f64, f64) {
             .expect("Name not found")
             .as_str()
             .to_string(),
-        f64::from_str(imre[0]).expect("Could not parse f64 from string."),
-        f64::from_str(imre[1]).expect("Could not parse f64 from string."),
+        parse_octave_float(imre[0]).expect("Could not parse f64 from string."),
+        parse_octave_float(imre[1]).expect("Could not parse f64 from string."),
     )
+}
+
+fn parse_octave_float(text: &str) -> Result<f64, std::num::ParseFloatError> {
+    match text.trim() {
+        "NA" => Ok(f64::NAN),
+        value => value.parse(),
+    }
 }
 
 fn parse_string_capture(capture: Captures) -> (String, String) {
@@ -280,14 +293,8 @@ fn parse_string_capture(capture: Captures) -> (String, String) {
         .expect("Name not found")
         .as_str()
         .to_string();
-    (
-        name.clone(),
-        capture
-            .name("data")
-            .expect(&format!("No value named {name} for string data."))
-            .as_str()
-            .to_string(),
-    )
+    let value = capture.name("data").map_or("", |data| data.as_str());
+    (name, value.to_owned())
 }
 
 fn parse_cell_array_capture(
@@ -319,20 +326,18 @@ fn parse_cell_array_capture(
 
         let mut value = vec![vec![OctaveType::Empty; columns]; rows];
 
-        for idx in 0..rows {
-            for jdx in 0..columns {
+        // Octave writes each column in full before starting the next one.
+        for column in 0..value.first().map_or(0, Vec::len) {
+            for row in &mut value {
                 let cell_element = element_captures.next().unwrap();
-                let cell_element_name = cell_element
-                    .name("type")
-                    .expect("Name not found")
-                    .as_str()
-                    .to_string();
-                value[idx][jdx] = match cell_element_name.as_str() {
+                let element_type = cell_element.name("type").expect("Type not found").as_str();
+                row[column] = match element_type {
                     "scalar" => OctaveType::Scalar(parse_scalar_capture(cell_element).1),
                     "matrix" => OctaveType::Matrix(parse_matrix_capture(cell_element).1),
                     "sq_string" | "string" => OctaveType::String(
                         parse_string_capture(cell_element).1.replacen("\n", "", 1),
                     ),
+                    "null_sq_string" | "null_string" => OctaveType::String(String::new()),
                     _ => OctaveType::Empty,
                 }
             }
@@ -408,6 +413,79 @@ fn parse_matrix_capture(capture: Captures) -> (String, Vec<Vec<f64>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_positions_in_cell_arrays() {
+        use OctaveType::Scalar;
+
+        let workspace = concat!(
+            "# name: cells\n# type: cell\n# rows: 2\n# columns: 3\n",
+            "# name: <cell-element>\n# type: scalar\n1\n\n\n",
+            "# name: <cell-element>\n# type: scalar\n4\n\n\n\n",
+            "# name: <cell-element>\n# type: scalar\n2\n\n\n",
+            "# name: <cell-element>\n# type: scalar\n5\n\n\n\n",
+            "# name: <cell-element>\n# type: scalar\n3\n\n\n",
+            "# name: <cell-element>\n# type: scalar\n6\n\n\n\n\n\n",
+            "# name: next\n# type: cell\n# rows: 1\n# columns: 1\n",
+            "# name: <cell-element>\n# type: scalar\n7\n\n\n",
+        );
+        let result = InterpreterResults::from(workspace.to_owned());
+        assert_eq!(
+            result.get_cell_array("cells"),
+            Some(vec![
+                vec![Scalar(1.0), Scalar(2.0), Scalar(3.0)],
+                vec![Scalar(4.0), Scalar(5.0), Scalar(6.0)],
+            ])
+        );
+        assert_eq!(result.get_cell_array("next"), Some(vec![vec![Scalar(7.0)]]));
+    }
+
+    #[test]
+    fn parses_empty_strings_as_present_values() {
+        let workspace = concat!(
+            "# name: single\n# type: sq_string\n# elements: 0\n\n\n",
+            "# name: double\n# type: string\n# elements: 0\n\n\n",
+            "# name: text\n# type: sq_string\n# elements: 1\n# length: 2\nok\n\n\n",
+            "# name: cells\n# type: cell\n# rows: 1\n# columns: 3\n",
+            "# name: <cell-element>\n# type: null_sq_string\n# elements: 0\n\n\n",
+            "# name: <cell-element>\n# type: null_string\n# elements: 0\n\n\n",
+            "# name: <cell-element>\n# type: sq_string\n# elements: 1\n# length: 2\nok\n\n\n",
+        );
+        let result = InterpreterResults::from(workspace.to_owned());
+        assert_eq!(result.get_string("single").as_deref(), Some(""));
+        assert_eq!(result.get_string("double").as_deref(), Some(""));
+        assert_eq!(result.get_string("text").as_deref(), Some("ok"));
+        assert_eq!(result.get_string("missing"), None);
+        assert_eq!(
+            result.get_cell_array("cells"),
+            Some(vec![vec![
+                OctaveType::String(String::new()),
+                OctaveType::String(String::new()),
+                OctaveType::String("ok".to_owned()),
+            ]])
+        );
+    }
+
+    #[test]
+    fn reads_missing_scalar_values_as_nan() {
+        let workspace = concat!(
+            "# name: missing\n# type: scalar\nNA\n\n\n",
+            "# name: ordinary_nan\n# type: scalar\nNaN\n\n\n",
+            "# name: ordinary\n# type: scalar\n42\n\n\n",
+            "# name: complex_value\n# type: complex scalar\n(3,NA)\n\n\n",
+            "# name: cells\n# type: cell\n# rows: 1\n# columns: 1\n",
+            "# name: <cell-element>\n# type: scalar\nNA\n\n\n",
+        );
+        let result = InterpreterResults::from(workspace.to_owned());
+        assert!(result.get_scalar("missing").unwrap().is_nan());
+        assert!(result.get_scalar("ordinary_nan").unwrap().is_nan());
+        assert_eq!(result.get_scalar("ordinary"), Some(42.0));
+        let (real, imaginary) = result.get_complex_scalar("complex_value").unwrap();
+        assert_eq!(real, 3.0);
+        assert!(imaginary.is_nan());
+        let cells = result.get_cell_array("cells").unwrap();
+        assert!(matches!(cells[0][0], OctaveType::Scalar(value) if value.is_nan()));
+    }
 
     #[test]
     fn parses_diagonal_matrix_entries() {

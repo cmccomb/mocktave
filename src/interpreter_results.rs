@@ -143,27 +143,7 @@ impl From<String> for InterpreterResults {
         }
 
         // Make a string capture and parse the output
-        let string_match = multi_line_mode(
-            beginning()
-                + text("# name: ")
-                + named_capture(one_or_more(word()), "name")
-                + or(&[text("\n# type: sq_string"), text("\n# type: string")])
-                + or(&[
-                    text("\n# elements: 0\n"),
-                    text("\n# elements: ")
-                        + one_or_more(digit())
-                        + text("\n# length: ")
-                        + one_or_more(digit())
-                        + text("\n")
-                        + named_capture(
-                            exactly(1, beginning() + one_or_more(any()) + end()),
-                            "data",
-                        ),
-                ]),
-        );
-
-        for capture in string_match.to_regex().captures_iter(&output) {
-            let (name, value) = parse_string_capture(capture);
+        for (name, value) in parse_strings(&output) {
             results.variables.insert(name, OctaveType::String(value));
         }
 
@@ -285,6 +265,68 @@ fn parse_octave_float(text: &str) -> Result<f64, std::num::ParseFloatError> {
         "NA" => Ok(f64::NAN),
         value => value.parse(),
     }
+}
+
+fn parse_strings(output: &str) -> Vec<(String, String)> {
+    let header =
+        regex::Regex::new(r"(?m)^# name: (\w+)\n# type: (?:sq_string|string)\n# elements: (\d+)\n")
+            .expect("String header regex should compile.");
+    let length_header =
+        regex::Regex::new(r"^# length: (\d+)\n").expect("String length regex should compile.");
+
+    let mut parsed = Vec::new();
+    let mut search_from = 0;
+
+    while let Some(capture) = header.captures(&output[search_from..]) {
+        let match_end = search_from + capture.get(0).expect("No string header found.").end();
+        let name = capture[1].to_string();
+        let elements: usize = capture[2]
+            .parse()
+            .expect("Could not parse string element count.");
+        let mut pos = match_end;
+        let mut rows = Vec::with_capacity(elements);
+        let mut complete = true;
+
+        for _ in 0..elements {
+            let rest = &output[pos..];
+            let Some(length_match) = length_header.captures(rest) else {
+                complete = false;
+                break;
+            };
+
+            let length: usize = length_match[1]
+                .parse()
+                .expect("Could not parse string length.");
+            let data_start = pos + length_match.get(0).expect("No length header found.").end();
+            let data_end = data_start.saturating_add(length);
+
+            if data_end > output.len() {
+                complete = false;
+                break;
+            }
+
+            rows.push(
+                String::from_utf8_lossy(&output.as_bytes()[data_start..data_end]).into_owned(),
+            );
+            pos = data_end;
+
+            if output.as_bytes().get(pos) == Some(&b'\n') {
+                pos += 1;
+            } else {
+                complete = false;
+                break;
+            }
+        }
+
+        if complete {
+            parsed.push((name, rows.join("\n")));
+            search_from = pos;
+        } else {
+            search_from = match_end;
+        }
+    }
+
+    parsed
 }
 
 fn parse_string_capture(capture: Captures) -> (String, String) {
@@ -485,6 +527,20 @@ mod tests {
         assert!(imaginary.is_nan());
         let cells = result.get_cell_array("cells").unwrap();
         assert!(matches!(cells[0][0], OctaveType::Scalar(value) if value.is_nan()));
+    }
+
+    #[test]
+    fn preserves_line_breaks_in_workspace_strings() {
+        let workspace = concat!(
+            "# name: s\n# type: sq_string\n# elements: 1\n# length: 12\n",
+            "first\nsecond\n\n\n",
+            "# name: t\n# type: string\n# elements: 1\n# length: 2\nok\n\n\n",
+            "# name: y\n# type: scalar\n42\n\n\n",
+        );
+        let result = InterpreterResults::from(workspace.to_owned());
+        assert_eq!(result.get_string("s").as_deref(), Some("first\nsecond"));
+        assert_eq!(result.get_string("t").as_deref(), Some("ok"));
+        assert_eq!(result.get_scalar("y"), Some(42.0));
     }
 
     #[test]

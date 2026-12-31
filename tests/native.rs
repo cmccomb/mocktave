@@ -173,3 +173,12 @@ fn explicit_executable_path_with_spaces() {
     let result = NativeInterpreter::with_executable(alias).eval("x = 42;");
     assert_eq!(result.get_scalar("x"), Some(42.0));
 }
+
+#[test]
+fn preserves_multiline_string() {
+    let result = NativeInterpreter::default()
+        .try_eval(r"s = sprintf('first\nsecond'); y = 42;")
+        .unwrap();
+    assert_eq!(result.get_string("s").as_deref(), Some("first\nsecond"));
+    assert_eq!(result.get_scalar("y"), Some(42.0));
+}

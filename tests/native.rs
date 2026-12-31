@@ -72,6 +72,20 @@ fn evaluates_diagonal_matrices() {
 }
 
 #[test]
+fn preserves_complex_scalars_in_cells() {
+    use OctaveType::{ComplexScalar, Scalar};
+
+    let result = NativeInterpreter::default()
+        .try_eval("z = 2 + 3i; c = {z, 42};")
+        .unwrap();
+    assert_eq!(result.get_complex_scalar("z"), Some((2.0, 3.0)));
+    assert_eq!(
+        result.get_cell_array("c"),
+        Some(vec![vec![ComplexScalar(2.0, 3.0), Scalar(42.0)]])
+    );
+}
+
+#[test]
 fn missing_executable_has_actionable_error() {
     let directory = tempfile::tempdir().unwrap();
     let error = NativeInterpreter::with_executable(directory.path().join("missing-octave"))
@@ -172,16 +186,4 @@ fn explicit_executable_path_with_spaces() {
     symlink(resolved, &alias).unwrap();
     let result = NativeInterpreter::with_executable(alias).eval("x = 42;");
     assert_eq!(result.get_scalar("x"), Some(42.0));
-}
-
-#[test]
-fn preserves_complex_scalars_in_cells() {
-    use mocktave::OctaveType::{ComplexScalar, Scalar};
-
-    let result = mocktave::try_eval("z = 2 + 3i; c = {z, 42};").unwrap();
-    assert_eq!(result.get_complex_scalar("z"), Some((2.0, 3.0)));
-    assert_eq!(
-        result.get_cell_array("c"),
-        Some(vec![vec![ComplexScalar(2.0, 3.0), Scalar(42.0)]])
-    );
 }

@@ -202,7 +202,10 @@ impl From<String> for InterpreterResults {
             beginning()
                 + named_capture(text("# name: <cell-element>\n"), "name")
                 + text("# type: ")
-                + named_capture(one_or_more(word()), "type")
+                + named_capture(
+                    one_or_more(word()) + zero_or_more(text(" ") + one_or_more(word())),
+                    "type",
+                )
                 + zero_or_more(text("\n# rows: ") + named_capture(one_or_more(digit()), "rows"))
                 + zero_or_more(
                     text("\n# columns: ") + named_capture(one_or_more(digit()), "columns"),
@@ -333,6 +336,10 @@ fn parse_cell_array_capture(
                 let element_type = cell_element.name("type").expect("Type not found").as_str();
                 row[column] = match element_type {
                     "scalar" => OctaveType::Scalar(parse_scalar_capture(cell_element).1),
+                    "complex scalar" => {
+                        let (_, real, imaginary) = parse_complex_scalar_capture(cell_element);
+                        OctaveType::ComplexScalar(real, imaginary)
+                    }
                     "matrix" => OctaveType::Matrix(parse_matrix_capture(cell_element).1),
                     "sq_string" | "string" => OctaveType::String(
                         parse_string_capture(cell_element).1.replacen("\n", "", 1),
@@ -485,6 +492,23 @@ mod tests {
         assert!(imaginary.is_nan());
         let cells = result.get_cell_array("cells").unwrap();
         assert!(matches!(cells[0][0], OctaveType::Scalar(value) if value.is_nan()));
+    }
+
+    #[test]
+    fn reads_complex_scalars_inside_cells() {
+        use OctaveType::{ComplexScalar, Scalar};
+
+        let workspace = concat!(
+            "# name: c\n# type: cell\n# rows: 1\n# columns: 2\n",
+            "# name: <cell-element>\n# type: complex scalar\n(2,3)\n\n\n\n",
+            "# name: <cell-element>\n# type: scalar\n42\n\n\n\n",
+        );
+        let result = InterpreterResults::from(workspace.to_owned());
+
+        assert_eq!(
+            result.get_cell_array("c"),
+            Some(vec![vec![ComplexScalar(2.0, 3.0), Scalar(42.0)]])
+        );
     }
 
     #[test]

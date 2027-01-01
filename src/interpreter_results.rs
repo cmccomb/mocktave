@@ -424,23 +424,17 @@ fn parse_matrix_capture(capture: Captures) -> (String, Vec<Vec<f64>>) {
                     .map(|(idx, element)| matrix[idx][idx] = element)
                     .for_each(drop);
             } else {
-                let data = s
-                    .as_str()
-                    .replacen(' ', "", 1)
-                    .replace('\n', "")
-                    .split(' ')
-                    .map(|elem| match f64::from_str(elem) {
-                        Ok(val) => val,
-                        Err(_) => f64::NAN,
-                    })
-                    .collect::<Vec<f64>>();
-                let mut counter: usize = 0;
-                for i in 0..rows {
-                    for j in 0..columns {
-                        matrix[i][j] = data[counter];
-                        counter += 1;
-                    }
-                }
+                // Entries may be separated by repeated spaces, tabs, or row breaks.
+                // Fill the declared rows x columns matrix by position; any missing
+                // positions keep the initialized 0.0 and extra entries are ignored.
+                s.as_str()
+                    .split_whitespace()
+                    .map(|elem| f64::from_str(elem).unwrap_or(f64::NAN))
+                    .take(rows * columns)
+                    .enumerate()
+                    .for_each(|(index, element)| {
+                        matrix[index / columns][index % columns] = element;
+                    });
             }
             matrix
         }
@@ -570,6 +564,54 @@ mod tests {
         assert_eq!(
             result.get_cell_array("c"),
             Some(vec![vec![ComplexScalar(2.0, 3.0), Scalar(42.0)]])
+        );
+    }
+
+    #[test]
+    fn parses_dense_matrix_entries_across_repeated_whitespace() {
+        let result = InterpreterResults::from(
+            concat!(
+                "# name: dense\n",
+                "# type: matrix\n",
+                "# rows: 2\n",
+                "# columns: 3\n",
+                "1   2 NA\n",
+                "4  5   6\n",
+                "\n",
+            )
+            .to_owned(),
+        );
+
+        let matrix = result
+            .get_matrix("dense")
+            .expect("dense matrix should parse");
+        assert_eq!(matrix.len(), 2);
+        assert_eq!(matrix[0].len(), 3);
+        assert_eq!(matrix[1].len(), 3);
+        assert_eq!(matrix[0][0], 1.0);
+        assert_eq!(matrix[0][1], 2.0);
+        assert!(matrix[0][2].is_nan(), "NA should become NaN");
+        assert_eq!(matrix[1][0], 4.0);
+        assert_eq!(matrix[1][1], 5.0);
+        assert_eq!(matrix[1][2], 6.0);
+    }
+
+    #[test]
+    fn respects_declared_dense_matrix_dimensions_with_short_or_extra_entries() {
+        let short = InterpreterResults::from(
+            "# name: short\n# type: matrix\n# rows: 2\n# columns: 2\n1 2\n3\n\n".to_owned(),
+        );
+        assert_eq!(
+            short.get_matrix("short"),
+            Some(vec![vec![1.0, 2.0], vec![3.0, 0.0]])
+        );
+
+        let extra = InterpreterResults::from(
+            "# name: extra\n# type: matrix\n# rows: 2\n# columns: 2\n1 2\n3 4\n5 6\n\n".to_owned(),
+        );
+        assert_eq!(
+            extra.get_matrix("extra"),
+            Some(vec![vec![1.0, 2.0], vec![3.0, 4.0]])
         );
     }
 

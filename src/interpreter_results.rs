@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt::{Debug, Display, Formatter};
 use std::ops::{Index, IndexMut};
 use std::{collections::HashMap, str::FromStr};
@@ -106,10 +107,16 @@ impl Debug for InterpreterResults {
 
 impl From<String> for InterpreterResults {
     fn from(output: String) -> Self {
-        // Instantiate results and save raw output
+        // Read string payloads before normalizing line endings for the other matchers.
+        let strings = parse_strings(&output);
         let mut results = InterpreterResults {
-            raw: output.clone(),
+            raw: output,
             ..Default::default()
+        };
+        let output = if results.raw.contains("\r\n") {
+            Cow::Owned(results.raw.replace("\r\n", "\n"))
+        } else {
+            Cow::Borrowed(results.raw.as_str())
         };
 
         // Make a scalar match and parse the output
@@ -143,27 +150,7 @@ impl From<String> for InterpreterResults {
         }
 
         // Make a string capture and parse the output
-        let string_match = multi_line_mode(
-            beginning()
-                + text("# name: ")
-                + named_capture(one_or_more(word()), "name")
-                + or(&[text("\n# type: sq_string"), text("\n# type: string")])
-                + or(&[
-                    text("\n# elements: 0\n"),
-                    text("\n# elements: ")
-                        + one_or_more(digit())
-                        + text("\n# length: ")
-                        + one_or_more(digit())
-                        + text("\n")
-                        + named_capture(
-                            exactly(1, beginning() + one_or_more(any()) + end()),
-                            "data",
-                        ),
-                ]),
-        );
-
-        for capture in string_match.to_regex().captures_iter(&output) {
-            let (name, value) = parse_string_capture(capture);
+        for (name, value) in strings {
             results.variables.insert(name, OctaveType::String(value));
         }
 
@@ -285,6 +272,51 @@ fn parse_octave_float(text: &str) -> Result<f64, std::num::ParseFloatError> {
         "NA" => Ok(f64::NAN),
         value => value.parse(),
     }
+}
+
+fn parse_strings(output: &str) -> Vec<(String, String)> {
+    let header = regex::Regex::new(
+        r"(?m)^# name: (\w+)\r?\n# type: (?:sq_string|string)\r?\n# elements: ([0-9]+)\r?\n",
+    )
+    .expect("String header regex should compile.");
+    let length_header = regex::Regex::new(r"^# length: ([0-9]+)\r?\n")
+        .expect("String length regex should compile.");
+
+    let mut parsed = Vec::new();
+    let mut search_from = 0;
+
+    while let Some(capture) = header.captures_at(output, search_from) {
+        search_from = capture.get(0).expect("No string header found.").end();
+        if let Ok(elements) = capture[2].parse() {
+            if let Some((value, remaining)) =
+                parse_string_rows(&output[search_from..], elements, &length_header)
+            {
+                parsed.push((capture[1].to_owned(), value));
+                search_from = output.len() - remaining.len();
+            }
+        }
+    }
+
+    parsed
+}
+
+fn parse_string_rows<'a>(
+    mut input: &'a str,
+    elements: usize,
+    length_header: &regex::Regex,
+) -> Option<(String, &'a str)> {
+    let mut rows = Vec::new();
+    for _ in 0..elements {
+        let header = length_header.captures(input)?;
+        let length: usize = header[1].parse().ok()?;
+        let data = &input[header.get(0)?.end()..];
+        let (row, tail) = data.split_at_checked(length)?;
+        input = tail
+            .strip_prefix("\r\n")
+            .or_else(|| tail.strip_prefix('\n'))?;
+        rows.push(row);
+    }
+    Some((rows.join("\n"), input))
 }
 
 fn parse_string_capture(capture: Captures) -> (String, String) {
@@ -413,6 +445,36 @@ fn parse_matrix_capture(capture: Captures) -> (String, Vec<Vec<f64>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_line_breaks_in_workspace_strings() {
+        let workspace = concat!(
+            "# name: s\n# type: sq_string\n# elements: 1\n# length: 12\n",
+            "first\nsecond\n\n\n",
+            "# name: t\n# type: string\n# elements: 1\n# length: 2\nok\n\n\n",
+            "# name: y\n# type: scalar\n42\n\n\n",
+        );
+        let result = InterpreterResults::from(workspace.to_owned());
+        assert_eq!(result.get_string("s").as_deref(), Some("first\nsecond"));
+        assert_eq!(result.get_string("t").as_deref(), Some("ok"));
+        assert_eq!(result.get_scalar("y"), Some(42.0));
+    }
+
+    #[test]
+    fn parses_string_byte_lengths_in_crlf_workspaces() {
+        let workspace = concat!(
+            "# name: s\r\n# type: sq_string\r\n# elements: 2\r\n",
+            "# length: 13\r\ncafé\r\nsecond\r\n# length: 2\r\nok\r\n\r\n",
+            "# name: y\r\n# type: scalar\r\n42\r\n\r\n",
+        );
+        let result = InterpreterResults::from(workspace.to_owned());
+        assert_eq!(
+            result.get_string("s").as_deref(),
+            Some("café\r\nsecond\nok")
+        );
+        assert_eq!(result.get_scalar("y"), Some(42.0));
+        assert_eq!(result.raw, workspace);
+    }
 
     #[test]
     fn preserves_positions_in_cell_arrays() {

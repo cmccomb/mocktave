@@ -138,8 +138,7 @@ impl NativeInterpreter {
             stdout,
             stderr,
         })?;
-        // Octave's text format uses platform line endings; the shared parser uses LF.
-        Ok(InterpreterResults::from(saved.replace("\r\n", "\n")))
+        Ok(InterpreterResults::from(saved))
     }
 }
 

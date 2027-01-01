@@ -8,8 +8,8 @@ use regex::Captures;
 use crate::OctaveType;
 
 use human_regex::{
-    any, beginning, digit, end, exactly, multi_line_mode, named_capture, one_or_more, or,
-    printable, text, whitespace, word, zero_or_more, zero_or_one,
+    any, beginning, digit, end, exactly, multi_line_mode, named_capture, one_or_more, text,
+    whitespace, word, zero_or_more, zero_or_one,
 };
 
 /// Contains the workspace that resulted from running the octave command in `eval`
@@ -154,21 +154,16 @@ impl From<String> for InterpreterResults {
             results.variables.insert(name, OctaveType::String(value));
         }
 
-        // Make a matrix match and parse the output
-        let matrix_match = multi_line_mode(
-            beginning()
-                + text("# name: ")
-                + named_capture(one_or_more(word()), "name")
-                + or(&[text("\n# type: matrix"), text("\n# type: diagonal matrix")])
-                + text("\n# rows: ")
-                + named_capture(one_or_more(digit()), "rows")
-                + text("\n# columns: ")
-                + named_capture(one_or_more(digit()), "columns")
-                + text("\n")
-                + named_capture(zero_or_more(one_or_more(printable()) + text("\n")), "data"),
-        );
+        // Matrix data can contain blank lines and tabs. A line starting with
+        // '#' begins the next header and belongs to that record.
+        let matrix_match = regex::Regex::new(concat!(
+            r"(?m)^# name: (?P<name>\w+)\n# type: (?P<type>matrix|diagonal matrix)\n",
+            r"# rows: (?P<rows>[0-9]+)\n# columns: (?P<columns>[0-9]+)\n",
+            r"(?P<data>(?:[ \t]*(?:[^# \t\n][^\n]*)?(?:\n|\z))*)",
+        ))
+        .expect("Matrix regex should compile.");
 
-        for capture in matrix_match.to_regex().captures_iter(&output) {
+        for capture in matrix_match.captures_iter(&output) {
             let (name, value) = parse_matrix_capture(capture);
             results.variables.insert(name, OctaveType::Matrix(value));
         }
@@ -405,40 +400,20 @@ fn parse_matrix_capture(capture: Captures) -> (String, Vec<Vec<f64>>) {
     .expect("Could not parse usize from string.");
 
     let mut matrix = vec![vec![0.0_f64; columns]; rows];
-    matrix = match capture.name("data") {
-        None => matrix,
-        Some(s) => {
-            if capture
-                .get(0)
-                .unwrap()
-                .as_str()
-                .contains("\n# type: diagonal matrix\n")
-            {
-                s.as_str()
-                    .split_whitespace()
-                    .map(|elem| match f64::from_str(elem) {
-                        Ok(val) => val,
-                        Err(_) => f64::NAN,
-                    })
-                    .enumerate()
-                    .map(|(idx, element)| matrix[idx][idx] = element)
-                    .for_each(drop);
-            } else {
-                // Entries may be separated by repeated spaces, tabs, or row breaks.
-                // Fill the declared rows x columns matrix by position; any missing
-                // positions keep the initialized 0.0 and extra entries are ignored.
-                s.as_str()
-                    .split_whitespace()
-                    .map(|elem| f64::from_str(elem).unwrap_or(f64::NAN))
-                    .take(rows * columns)
-                    .enumerate()
-                    .for_each(|(index, element)| {
-                        matrix[index / columns][index % columns] = element;
-                    });
-            }
-            matrix
+    let data = capture.name("data").map_or("", |data| data.as_str());
+    let values = data
+        .split_whitespace()
+        .map(|element| parse_octave_float(element).unwrap_or(f64::NAN));
+    if &capture["type"] == "diagonal matrix" {
+        for (index, (row, value)) in matrix.iter_mut().take(columns).zip(values).enumerate() {
+            row[index] = value;
         }
-    };
+    } else {
+        // Preserve the declared shape, with zeroes for any missing entries.
+        for (entry, value) in matrix.iter_mut().flatten().zip(values) {
+            *entry = value;
+        }
+    }
 
     (name, matrix)
 }
@@ -594,6 +569,21 @@ mod tests {
         assert_eq!(matrix[1][0], 4.0);
         assert_eq!(matrix[1][1], 5.0);
         assert_eq!(matrix[1][2], 6.0);
+    }
+
+    #[test]
+    fn dense_matrix_whitespace_does_not_hide_the_next_record() {
+        let header = "# name: dense\n# type: matrix\n# rows: 2\n# columns: 2\n";
+        let following = "# name: following\n# type: matrix\n# rows: 1\n# columns: 2\n7 8\n";
+        for data in ["1\t2\n3\t4\n", "1 2\n\n3 4\n", "1 2\n \t\n3 4\n"] {
+            let result = InterpreterResults::from(format!("{header}{data}{following}"));
+            assert_eq!(
+                result.get_matrix("dense"),
+                Some(vec![vec![1.0, 2.0], vec![3.0, 4.0]]),
+                "matrix data: {data:?}"
+            );
+            assert_eq!(result.get_matrix("following"), Some(vec![vec![7.0, 8.0]]));
+        }
     }
 
     #[test]

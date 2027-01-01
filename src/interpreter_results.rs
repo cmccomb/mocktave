@@ -8,8 +8,8 @@ use regex::Captures;
 use crate::OctaveType;
 
 use human_regex::{
-    any, beginning, digit, end, exactly, multi_line_mode, named_capture, one_or_more, or,
-    printable, text, whitespace, word, zero_or_more, zero_or_one,
+    any, beginning, digit, end, exactly, multi_line_mode, named_capture, one_or_more, text,
+    whitespace, word, zero_or_more, zero_or_one,
 };
 
 /// Contains the workspace that resulted from running the octave command in `eval`
@@ -154,21 +154,16 @@ impl From<String> for InterpreterResults {
             results.variables.insert(name, OctaveType::String(value));
         }
 
-        // Make a matrix match and parse the output
-        let matrix_match = multi_line_mode(
-            beginning()
-                + text("# name: ")
-                + named_capture(one_or_more(word()), "name")
-                + or(&[text("\n# type: matrix"), text("\n# type: diagonal matrix")])
-                + text("\n# rows: ")
-                + named_capture(one_or_more(digit()), "rows")
-                + text("\n# columns: ")
-                + named_capture(one_or_more(digit()), "columns")
-                + text("\n")
-                + named_capture(zero_or_more(one_or_more(printable()) + text("\n")), "data"),
-        );
+        // Matrix data can contain blank lines and tabs. A line starting with
+        // '#' begins the next header and belongs to that record.
+        let matrix_match = regex::Regex::new(concat!(
+            r"(?m)^# name: (?P<name>\w+)\n# type: (?P<type>matrix|diagonal matrix)\n",
+            r"# rows: (?P<rows>[0-9]+)\n# columns: (?P<columns>[0-9]+)\n",
+            r"(?P<data>(?:[ \t]*(?:[^# \t\n][^\n]*)?(?:\n|\z))*)",
+        ))
+        .expect("Matrix regex should compile.");
 
-        for capture in matrix_match.to_regex().captures_iter(&output) {
+        for capture in matrix_match.captures_iter(&output) {
             let (name, value) = parse_matrix_capture(capture);
             results.variables.insert(name, OctaveType::Matrix(value));
         }
@@ -405,46 +400,20 @@ fn parse_matrix_capture(capture: Captures) -> (String, Vec<Vec<f64>>) {
     .expect("Could not parse usize from string.");
 
     let mut matrix = vec![vec![0.0_f64; columns]; rows];
-    matrix = match capture.name("data") {
-        None => matrix,
-        Some(s) => {
-            if capture
-                .get(0)
-                .unwrap()
-                .as_str()
-                .contains("\n# type: diagonal matrix\n")
-            {
-                s.as_str()
-                    .split_whitespace()
-                    .map(|elem| match f64::from_str(elem) {
-                        Ok(val) => val,
-                        Err(_) => f64::NAN,
-                    })
-                    .enumerate()
-                    .map(|(idx, element)| matrix[idx][idx] = element)
-                    .for_each(drop);
-            } else {
-                let data = s
-                    .as_str()
-                    .replacen(' ', "", 1)
-                    .replace('\n', "")
-                    .split(' ')
-                    .map(|elem| match f64::from_str(elem) {
-                        Ok(val) => val,
-                        Err(_) => f64::NAN,
-                    })
-                    .collect::<Vec<f64>>();
-                let mut counter: usize = 0;
-                for i in 0..rows {
-                    for j in 0..columns {
-                        matrix[i][j] = data[counter];
-                        counter += 1;
-                    }
-                }
-            }
-            matrix
+    let data = capture.name("data").map_or("", |data| data.as_str());
+    let values = data
+        .split_whitespace()
+        .map(|element| parse_octave_float(element).unwrap_or(f64::NAN));
+    if &capture["type"] == "diagonal matrix" {
+        for (index, (row, value)) in matrix.iter_mut().take(columns).zip(values).enumerate() {
+            row[index] = value;
         }
-    };
+    } else {
+        // Preserve the declared shape, with zeroes for any missing entries.
+        for (entry, value) in matrix.iter_mut().flatten().zip(values) {
+            *entry = value;
+        }
+    }
 
     (name, matrix)
 }
@@ -570,6 +539,69 @@ mod tests {
         assert_eq!(
             result.get_cell_array("c"),
             Some(vec![vec![ComplexScalar(2.0, 3.0), Scalar(42.0)]])
+        );
+    }
+
+    #[test]
+    fn parses_dense_matrix_entries_across_repeated_whitespace() {
+        let result = InterpreterResults::from(
+            concat!(
+                "# name: dense\n",
+                "# type: matrix\n",
+                "# rows: 2\n",
+                "# columns: 3\n",
+                "1   2 NA\n",
+                "4  5   6\n",
+                "\n",
+            )
+            .to_owned(),
+        );
+
+        let matrix = result
+            .get_matrix("dense")
+            .expect("dense matrix should parse");
+        assert_eq!(matrix.len(), 2);
+        assert_eq!(matrix[0].len(), 3);
+        assert_eq!(matrix[1].len(), 3);
+        assert_eq!(matrix[0][0], 1.0);
+        assert_eq!(matrix[0][1], 2.0);
+        assert!(matrix[0][2].is_nan(), "NA should become NaN");
+        assert_eq!(matrix[1][0], 4.0);
+        assert_eq!(matrix[1][1], 5.0);
+        assert_eq!(matrix[1][2], 6.0);
+    }
+
+    #[test]
+    fn dense_matrix_whitespace_does_not_hide_the_next_record() {
+        let header = "# name: dense\n# type: matrix\n# rows: 2\n# columns: 2\n";
+        let following = "# name: following\n# type: matrix\n# rows: 1\n# columns: 2\n7 8\n";
+        for data in ["1\t2\n3\t4\n", "1 2\n\n3 4\n", "1 2\n \t\n3 4\n"] {
+            let result = InterpreterResults::from(format!("{header}{data}{following}"));
+            assert_eq!(
+                result.get_matrix("dense"),
+                Some(vec![vec![1.0, 2.0], vec![3.0, 4.0]]),
+                "matrix data: {data:?}"
+            );
+            assert_eq!(result.get_matrix("following"), Some(vec![vec![7.0, 8.0]]));
+        }
+    }
+
+    #[test]
+    fn respects_declared_dense_matrix_dimensions_with_short_or_extra_entries() {
+        let short = InterpreterResults::from(
+            "# name: short\n# type: matrix\n# rows: 2\n# columns: 2\n1 2\n3\n\n".to_owned(),
+        );
+        assert_eq!(
+            short.get_matrix("short"),
+            Some(vec![vec![1.0, 2.0], vec![3.0, 0.0]])
+        );
+
+        let extra = InterpreterResults::from(
+            "# name: extra\n# type: matrix\n# rows: 2\n# columns: 2\n1 2\n3 4\n5 6\n\n".to_owned(),
+        );
+        assert_eq!(
+            extra.get_matrix("extra"),
+            Some(vec![vec![1.0, 2.0], vec![3.0, 4.0]])
         );
     }
 

@@ -1,3 +1,10 @@
+use std::io;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use bollard::container::LogOutput;
+use bollard::exec::{CreateExecOptions, StartExecResults};
+use futures_util::TryStreamExt;
+
 use crate::{Error, InterpreterResults};
 
 /// Reuse a Docker container for multiple evaluations.
@@ -15,11 +22,11 @@ use crate::{Error, InterpreterResults};
 pub struct Interpreter {
     docker: bollard::Docker,
     id: String,
+    next_workspace_id: AtomicU64,
 }
 
 impl Interpreter {
     pub(crate) fn try_new() -> Result<Self, Error> {
-        use futures_util::TryStreamExt;
         tokio::runtime::Runtime::new()?.block_on(async {
             let docker = bollard::Docker::connect_with_local_defaults()?;
             docker
@@ -48,60 +55,93 @@ impl Interpreter {
 
             docker.start_container::<String>(&id, None).await?;
 
-            Ok(Interpreter { docker, id })
+            Ok(Self {
+                docker,
+                id,
+                next_workspace_id: AtomicU64::new(0),
+            })
         })
     }
-}
 
-impl Interpreter {
-    /// This function does the heavy lifting in the interpreter struct.
     pub(crate) fn try_eval(&self, input: &str) -> Result<InterpreterResults, Error> {
-        use futures_util::stream::StreamExt;
+        let workspace_id = self.next_workspace_id.fetch_add(1, Ordering::Relaxed);
+        let workspace = format!("/tmp/mocktave-workspace-{workspace_id}.txt");
+        let script = format!("{input}\n\nsave(\"-text\", \"{workspace}\", \"*\");");
+
         tokio::runtime::Runtime::new()?.block_on(async {
-            // non interactive
-            let exec = self
-                .docker
-                .create_exec(
-                    &self.id.clone(),
-                    bollard::exec::CreateExecOptions {
-                        attach_stdout: Some(true),
-                        attach_stderr: Some(true),
-                        cmd: Some(vec![
-                            "octave",
-                            "--eval",
-                            &(input.to_string() + "\n\nsave(\"-\", \"*\");"),
-                        ]),
-                        ..Default::default()
-                    },
-                )
-                .await?
-                .id;
-
-            let mut raw = String::new();
-            let mut stdout = String::new();
-            let mut stderr = String::new();
-
-            if let bollard::exec::StartExecResults::Attached { mut output, .. } =
-                self.docker.start_exec(&exec, None).await?
-            {
-                while let Some(msg) = output.next().await {
-                    let msg = msg?;
-                    print!("{}", msg);
-                    record_log_output(&msg, &mut raw, &mut stdout, &mut stderr);
+            let frames = match self.run_exec(vec!["octave", "--eval", &script], true).await {
+                Ok(frames) => frames,
+                Err(error) => {
+                    let _ = self
+                        .run_exec(vec!["rm", "-f", "--", &workspace], false)
+                        .await;
+                    return Err(error);
                 }
-            } else {
-                unreachable!();
-            }
+            };
+            let (stdout, stderr) = split_output(frames);
 
-            let status = self.docker.inspect_exec(&exec).await?.exit_code;
-            if status != Some(0) {
-                return Err(Error::DockerExecution {
-                    status,
-                    output: raw,
-                });
-            }
+            // This exec reads and removes only the saved workspace. Its output
+            // stays separate from the Octave process streams.
+            let workspace_frames = self
+                .run_exec(
+                    vec![
+                        "sh",
+                        "-c",
+                        "cat -- \"$1\"; status=$?; rm -f -- \"$1\" && exit \"$status\"",
+                        "mocktave-read-workspace",
+                        &workspace,
+                    ],
+                    false,
+                )
+                .await?;
+            let (raw, _) = split_output(workspace_frames);
             Ok(InterpreterResults::from(raw).with_streams(stdout, stderr))
         })
+    }
+
+    async fn run_exec(&self, command: Vec<&str>, echo: bool) -> Result<Vec<LogOutput>, Error> {
+        let exec = self
+            .docker
+            .create_exec(
+                &self.id,
+                CreateExecOptions {
+                    attach_stdout: Some(true),
+                    attach_stderr: Some(true),
+                    tty: Some(false),
+                    cmd: Some(command),
+                    ..Default::default()
+                },
+            )
+            .await?
+            .id;
+        let StartExecResults::Attached { mut output, .. } =
+            self.docker.start_exec(&exec, None).await?
+        else {
+            return Err(io::Error::other("Docker exec did not attach its output").into());
+        };
+
+        let mut frames = Vec::new();
+        while let Some(frame) = output.try_next().await? {
+            if echo {
+                print!("{frame}");
+            }
+            frames.push(frame);
+        }
+
+        let status = self.docker.inspect_exec(&exec).await?.exit_code;
+        if status != Some(0) {
+            let bytes: Vec<_> = frames
+                .iter()
+                .flat_map(|frame| frame.as_ref())
+                .copied()
+                .collect();
+            return Err(Error::DockerExecution {
+                status,
+                output: String::from_utf8_lossy(&bytes).into_owned(),
+            });
+        }
+
+        Ok(frames)
     }
 }
 
@@ -119,67 +159,56 @@ impl Drop for Interpreter {
     }
 }
 
-fn record_log_output(
-    msg: &bollard::container::LogOutput,
-    raw: &mut String,
-    stdout: &mut String,
-    stderr: &mut String,
-) {
-    let text = msg.to_string();
-    raw.push_str(&text);
-    match msg {
-        bollard::container::LogOutput::StdOut { .. }
-        | bollard::container::LogOutput::Console { .. } => stdout.push_str(&text),
-        bollard::container::LogOutput::StdErr { .. } => stderr.push_str(&text),
-        bollard::container::LogOutput::StdIn { .. } => {}
+fn split_output(frames: Vec<LogOutput>) -> (String, String) {
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    for frame in frames {
+        match frame {
+            LogOutput::StdOut { message } | LogOutput::Console { message } => {
+                stdout.extend_from_slice(&message);
+            }
+            LogOutput::StdErr { message } => stderr.extend_from_slice(&message),
+            LogOutput::StdIn { .. } => {}
+        }
     }
+    // A multibyte character can span more than one Docker frame.
+    (
+        String::from_utf8_lossy(&stdout).into_owned(),
+        String::from_utf8_lossy(&stderr).into_owned(),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bollard::container::LogOutput;
 
     #[test]
-    fn separates_docker_stdout_and_stderr_frames() {
-        let mut raw = String::new();
-        let mut stdout = String::new();
-        let mut stderr = String::new();
-
-        let frames = [
+    fn separates_docker_streams_before_decoding_utf8() {
+        let frames = vec![
             LogOutput::StdOut {
-                message: "hello stdout\n# name: x\n# type: scalar\n42\n".into(),
+                message: b"caf\xc3".as_slice().into(),
             },
             LogOutput::StdErr {
                 message: "warning: hello stderr\n".into(),
             },
+            LogOutput::StdOut {
+                message: b"\xa9\n".as_slice().into(),
+            },
         ];
-        for frame in &frames {
-            record_log_output(frame, &mut raw, &mut stdout, &mut stderr);
-        }
 
-        let result = InterpreterResults::from(raw).with_streams(stdout, stderr);
-        assert_eq!(result.get_scalar("x"), Some(42.0));
-        assert!(result.stdout().contains("hello stdout"));
-        assert!(!result.stdout().contains("hello stderr"));
-        assert!(result.stderr().contains("hello stderr"));
-        assert!(!result.stderr().contains("hello stdout"));
+        let (stdout, stderr) = split_output(frames);
+        assert_eq!(stdout, "café\n");
+        assert_eq!(stderr, "warning: hello stderr\n");
     }
 
     #[test]
     fn reports_combined_docker_console_output_on_stdout() {
-        let mut raw = String::new();
-        let mut stdout = String::new();
-        let mut stderr = String::new();
-
         let frame = LogOutput::Console {
-            message: "combined output\n# name: x\n# type: scalar\n7\n".into(),
+            message: "combined output\n".into(),
         };
-        record_log_output(&frame, &mut raw, &mut stdout, &mut stderr);
 
-        let result = InterpreterResults::from(raw).with_streams(stdout, stderr);
-        assert_eq!(result.get_scalar("x"), Some(7.0));
-        assert!(result.stdout().contains("combined output"));
-        assert_eq!(result.stderr(), "");
+        let (stdout, stderr) = split_output(vec![frame]);
+        assert_eq!(stdout, "combined output\n");
+        assert!(stderr.is_empty());
     }
 }

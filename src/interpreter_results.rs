@@ -79,26 +79,17 @@ impl InterpreterResults {
 
     /// Return standard output captured during a successful evaluation.
     ///
-    /// Behavior by backend:
-    /// - **`native` and `bundled`:** contains only text written to Octave's standard output,
-    ///   separate from [`Self::stderr`] and [`Self::raw`] (which contains only the saved text
-    ///   workspace).
-    /// - **`docker`:** Octave writes the saved workspace to stdout via `save("-", "*")`, so
-    ///   stdout contains both script output and workspace text. If Docker combines stdout and
-    ///   stderr into a single console stream (for example, under a PTY), the combined output is
-    ///   reported here and [`Self::stderr`] is empty.
+    /// The saved Octave workspace is available separately in [`Self::raw`].
+    /// If Docker supplies a combined console stream, its output is reported
+    /// here and [`Self::stderr`] is empty.
     pub fn stdout(&self) -> &str {
         &self.stdout
     }
 
     /// Return standard error captured during a successful evaluation.
     ///
-    /// Behavior by backend:
-    /// - **`native` and `bundled`:** contains diagnostics and warnings written to Octave's
-    ///   standard error, separate from [`Self::stdout`] and [`Self::raw`].
-    /// - **`docker`:** contains frames received on Docker's stderr stream when streams are
-    ///   multiplexed separately, or an empty string if Docker combines stdout and stderr into a
-    ///   single console stream.
+    /// This includes warnings and diagnostics written to Octave's standard
+    /// error. For a combined Docker console stream, see [`Self::stdout`].
     pub fn stderr(&self) -> &str {
         &self.stderr
     }

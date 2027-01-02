@@ -52,6 +52,11 @@ For development against this checkout, add `--path /path/to/mocktave`.
 
 `try_eval`, `eval`, `wrap`, and `Interpreter::default()` use the backend selected
 by these features. No backend selection is required in application code.
+
+Successful evaluations return the saved text workspace in
+`InterpreterResults::raw`. Use `stdout()` and `stderr()` for process output and
+diagnostics. If Docker supplies a combined console stream, `stdout()` contains
+the combined output and `stderr()` is empty.
 `try_eval` returns errors; existing `eval` calls retain their panic-on-error behavior.
 There is no silent fallback to a different backend.
 
@@ -136,10 +141,7 @@ stderr, and exit status), and missing workspace output. `eval` retains the
 existing panic-on-failure API. Each evaluation starts a fresh Octave process;
 variables do not persist between calls. The caller's working directory is
 preserved, startup files and history are disabled, and temporary script/workspace
-files are cleaned up after evaluation. `InterpreterResults::raw` contains the
-saved text workspace, while `InterpreterResults::stdout` and
-`InterpreterResults::stderr` expose captured standard output and standard error
-separately.
+files are cleaned up after evaluation.
 The native backend runs code with your user permissions and is not a sandbox.
 
 ## Applications with multiple backends

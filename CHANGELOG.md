@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.8
+
+- Expose `stdout()` and `stderr()` on successful evaluations across Docker,
+  native, and bundled Octave. Docker saves the workspace separately, so callers
+  can read process output through the stream methods and workspace text through
+  `raw`.
+- Preserve line breaks, including embedded CRLF, in UTF-8 workspace strings.
+- Read complex scalars inside cell arrays and report the expected conversion
+  type for real and imaginary tuples.
+- Parse wrapped dense matrices with their declared dimensions and format matrix
+  arguments as Octave row literals when calling wrapped functions.
+
 ## 0.1.7
 
 - Preserve row and column positions when reading two-dimensional cell arrays.

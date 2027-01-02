@@ -60,8 +60,11 @@ impl NativeInterpreter {
     ///
     /// A temporary script avoids command-line length limits. Workspace data is
     /// saved separately from stdout and stderr so printed text cannot be mistaken
-    /// for variables. Temporary files are removed when this method returns.
-    /// The existing result parser and its supported Octave types are reused.
+    /// for variables. Captured standard output and standard error are exposed on
+    /// [`InterpreterResults::stdout`] and [`InterpreterResults::stderr`], while
+    /// [`InterpreterResults::raw`] retains the saved text workspace. Temporary
+    /// files are removed when this method returns. The existing result parser
+    /// and its supported Octave types are reused.
     pub fn try_eval(&self, input: &str) -> Result<InterpreterResults, NativeError> {
         let directory = tempfile::Builder::new()
             .prefix("mocktave-")
@@ -133,12 +136,17 @@ impl NativeInterpreter {
                 stderr,
             });
         }
-        let saved = fs::read_to_string(workspace).map_err(|source| NativeError::Workspace {
-            source,
-            stdout,
-            stderr,
-        })?;
-        Ok(InterpreterResults::from(saved))
+        let saved = match fs::read_to_string(workspace) {
+            Ok(saved) => saved,
+            Err(source) => {
+                return Err(NativeError::Workspace {
+                    source,
+                    stdout,
+                    stderr,
+                });
+            }
+        };
+        Ok(InterpreterResults::from(saved).with_streams(stdout, stderr))
     }
 }
 
@@ -229,5 +237,67 @@ mod tests {
             .eval_in("x = 42;", &directory)
             .unwrap();
         assert_eq!(result.get_scalar("x"), Some(42.0));
+    }
+
+    #[test]
+    fn captures_distinct_stdout_and_stderr_from_executable() {
+        let work_dir = tempfile::tempdir().unwrap();
+        let workspace = work_dir.path().join("workspace.txt");
+        let bin_dir = tempfile::tempdir().unwrap();
+
+        #[cfg(windows)]
+        let executable = {
+            let script = bin_dir.path().join("fake-octave.cmd");
+            let workspace_str = workspace.to_str().unwrap();
+            fs::write(
+                &script,
+                format!(
+                    "@echo off\r\n\
+                     >\"{workspace_str}\" (\r\n\
+                     echo # name: x\r\n\
+                     echo # type: scalar\r\n\
+                     echo 42\r\n\
+                     )\r\n\
+                     echo stdout message\r\n\
+                     echo stderr message 1>&2\r\n"
+                ),
+            )
+            .unwrap();
+            script
+        };
+
+        #[cfg(unix)]
+        let executable = {
+            use std::os::unix::fs::PermissionsExt;
+            let script = bin_dir.path().join("fake-octave.sh");
+            let workspace_str = workspace.to_str().unwrap().replace('\'', "'\\''");
+            fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\n\
+                     printf '# name: x\\n# type: scalar\\n42\\n' > '{workspace_str}'\n\
+                     printf 'stdout message\\n'\n\
+                     printf 'stderr message\\n' >&2\n"
+                ),
+            )
+            .unwrap();
+            let mut perms = fs::metadata(&script).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&script, perms).unwrap();
+            script
+        };
+
+        let result = NativeInterpreter::with_executable(executable)
+            .eval_in("x = 42;", &work_dir)
+            .unwrap();
+
+        assert_eq!(result.get_scalar("x"), Some(42.0));
+        assert!(result.stdout().contains("stdout message"));
+        assert!(!result.stdout().contains("stderr message"));
+        assert!(result.stderr().contains("stderr message"));
+        assert!(!result.stderr().contains("stdout message"));
+        assert!(result.raw.contains("# name: x"));
+        assert!(!result.raw.contains("stdout message"));
+        assert!(!result.raw.contains("stderr message"));
     }
 }

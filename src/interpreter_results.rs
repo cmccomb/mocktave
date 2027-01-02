@@ -12,13 +12,17 @@ use human_regex::{
     whitespace, word, zero_or_more, zero_or_one,
 };
 
-/// Contains the workspace that resulted from running the octave command in `eval`
+/// Contains the workspace and captured output streams from an Octave evaluation.
 #[derive(Clone)]
 pub struct InterpreterResults {
-    /// Raw output
+    /// Raw workspace text saved by Octave.
     pub raw: String,
     /// Variables
     variables: HashMap<String, OctaveType>,
+    /// Captured standard output.
+    stdout: String,
+    /// Captured standard error.
+    stderr: String,
 }
 
 impl InterpreterResults {
@@ -72,12 +76,37 @@ impl InterpreterResults {
             .cloned()
             .expect(&format!("The variable `{name}` does not exist"))
     }
+
+    /// Return standard output captured during a successful evaluation.
+    ///
+    /// The saved Octave workspace is available separately in [`Self::raw`].
+    /// If Docker supplies a combined console stream, its output is reported
+    /// here and [`Self::stderr`] is empty.
+    pub fn stdout(&self) -> &str {
+        &self.stdout
+    }
+
+    /// Return standard error captured during a successful evaluation.
+    ///
+    /// This includes warnings and diagnostics written to Octave's standard
+    /// error. For a combined Docker console stream, see [`Self::stdout`].
+    pub fn stderr(&self) -> &str {
+        &self.stderr
+    }
+
+    pub(crate) fn with_streams(mut self, stdout: String, stderr: String) -> Self {
+        self.stdout = stdout;
+        self.stderr = stderr;
+        self
+    }
 }
 impl Default for InterpreterResults {
     fn default() -> Self {
         InterpreterResults {
             raw: "".to_string(),
             variables: Default::default(),
+            stdout: String::new(),
+            stderr: String::new(),
         }
     }
 }
@@ -619,5 +648,21 @@ mod tests {
                 vec![0.0, 0.0, 3.0]
             ])
         );
+    }
+
+    #[test]
+    fn exposes_distinct_stdout_and_stderr_while_preserving_raw_workspace() {
+        let workspace = "# name: x\n# type: scalar\n42\n\n";
+        let default_streams = InterpreterResults::from(workspace.to_owned());
+        assert_eq!(default_streams.stdout(), "");
+        assert_eq!(default_streams.stderr(), "");
+        assert_eq!(default_streams.raw, workspace);
+
+        let result = InterpreterResults::from(workspace.to_owned())
+            .with_streams("progress message\n".to_owned(), "warning text\n".to_owned());
+        assert_eq!(result.get_scalar("x"), Some(42.0));
+        assert_eq!(result.stdout(), "progress message\n");
+        assert_eq!(result.stderr(), "warning text\n");
+        assert_eq!(result.raw, workspace);
     }
 }

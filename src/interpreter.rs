@@ -125,12 +125,12 @@ pub enum Error {
     /// Docker API error.
     #[cfg(feature = "docker")]
     Docker(bollard::errors::Error),
-    /// Docker's Octave process exited unsuccessfully.
+    /// An Octave evaluation or workspace read in Docker exited unsuccessfully.
     #[cfg(feature = "docker")]
     DockerExecution {
         /// Exit code, or `None` if Docker did not provide one.
         status: Option<i64>,
-        /// Captured Octave output and diagnostics.
+        /// Captured output and diagnostics.
         output: String,
     },
     /// The private runtime could not be validated or prepared.

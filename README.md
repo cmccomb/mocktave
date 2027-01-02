@@ -137,7 +137,9 @@ existing panic-on-failure API. Each evaluation starts a fresh Octave process;
 variables do not persist between calls. The caller's working directory is
 preserved, startup files and history are disabled, and temporary script/workspace
 files are cleaned up after evaluation. `InterpreterResults::raw` contains the
-saved text workspace; ordinary stdout/stderr are not included in successful results.
+saved text workspace, while `InterpreterResults::stdout` and
+`InterpreterResults::stderr` expose captured standard output and standard error
+separately.
 The native backend runs code with your user permissions and is not a sandbox.
 
 ## Applications with multiple backends

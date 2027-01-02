@@ -77,26 +77,30 @@ impl Interpreter {
                 .await?
                 .id;
 
-            let mut output_text = vec!["".to_string(); 0];
+            let mut raw = String::new();
+            let mut stdout = String::new();
+            let mut stderr = String::new();
 
             if let bollard::exec::StartExecResults::Attached { mut output, .. } =
                 self.docker.start_exec(&exec, None).await?
             {
                 while let Some(msg) = output.next().await {
                     let msg = msg?;
-                    output_text.push(msg.to_string());
                     print!("{}", msg);
+                    record_log_output(&msg, &mut raw, &mut stdout, &mut stderr);
                 }
             } else {
                 unreachable!();
             }
 
-            let output = output_text.join("");
             let status = self.docker.inspect_exec(&exec).await?.exit_code;
             if status != Some(0) {
-                return Err(Error::DockerExecution { status, output });
+                return Err(Error::DockerExecution {
+                    status,
+                    output: raw,
+                });
             }
-            Ok(InterpreterResults::from(output))
+            Ok(InterpreterResults::from(raw).with_streams(stdout, stderr))
         })
     }
 }
@@ -112,5 +116,70 @@ impl Drop for Interpreter {
                 }),
             ));
         }
+    }
+}
+
+fn record_log_output(
+    msg: &bollard::container::LogOutput,
+    raw: &mut String,
+    stdout: &mut String,
+    stderr: &mut String,
+) {
+    let text = msg.to_string();
+    raw.push_str(&text);
+    match msg {
+        bollard::container::LogOutput::StdOut { .. }
+        | bollard::container::LogOutput::Console { .. } => stdout.push_str(&text),
+        bollard::container::LogOutput::StdErr { .. } => stderr.push_str(&text),
+        bollard::container::LogOutput::StdIn { .. } => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bollard::container::LogOutput;
+
+    #[test]
+    fn separates_docker_stdout_and_stderr_frames() {
+        let mut raw = String::new();
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+
+        let frames = [
+            LogOutput::StdOut {
+                message: "hello stdout\n# name: x\n# type: scalar\n42\n".into(),
+            },
+            LogOutput::StdErr {
+                message: "warning: hello stderr\n".into(),
+            },
+        ];
+        for frame in &frames {
+            record_log_output(frame, &mut raw, &mut stdout, &mut stderr);
+        }
+
+        let result = InterpreterResults::from(raw).with_streams(stdout, stderr);
+        assert_eq!(result.get_scalar("x"), Some(42.0));
+        assert!(result.stdout().contains("hello stdout"));
+        assert!(!result.stdout().contains("hello stderr"));
+        assert!(result.stderr().contains("hello stderr"));
+        assert!(!result.stderr().contains("hello stdout"));
+    }
+
+    #[test]
+    fn reports_combined_docker_console_output_on_stdout() {
+        let mut raw = String::new();
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+
+        let frame = LogOutput::Console {
+            message: "combined output\n# name: x\n# type: scalar\n7\n".into(),
+        };
+        record_log_output(&frame, &mut raw, &mut stdout, &mut stderr);
+
+        let result = InterpreterResults::from(raw).with_streams(stdout, stderr);
+        assert_eq!(result.get_scalar("x"), Some(7.0));
+        assert!(result.stdout().contains("combined output"));
+        assert_eq!(result.stderr(), "");
     }
 }

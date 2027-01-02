@@ -58,6 +58,25 @@ fn stdout_cannot_inject_workspace_values() {
 }
 
 #[test]
+fn captures_stdout_and_stderr_from_successful_evaluation() {
+    let result = NativeInterpreter::default()
+        .try_eval(
+            "disp('hello from stdout'); \
+             warning('hello from stderr'); \
+             x = 42;",
+        )
+        .unwrap();
+    assert_eq!(result.get_scalar("x"), Some(42.0));
+    assert!(result.stdout().contains("hello from stdout"));
+    assert!(!result.stdout().contains("hello from stderr"));
+    assert!(result.stderr().contains("hello from stderr"));
+    assert!(!result.stderr().contains("hello from stdout"));
+    assert!(result.raw.contains("# name: x"));
+    assert!(!result.raw.contains("hello from stdout"));
+    assert!(!result.raw.contains("hello from stderr"));
+}
+
+#[test]
 fn evaluates_nested_function_definitions() {
     let result = NativeInterpreter::default().eval(
         "function y = outer(x)\n\
